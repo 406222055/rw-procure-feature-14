@@ -170,9 +170,68 @@ function renderDetail() {
       <div class="summary-item"><span>状态</span><strong>${request.statusLabel}</strong></div>
     </div>
     <p>${request.reason}</p>
+    ${renderRejectInfo(request)}
+    ${renderResubmitForm(request)}
     ${renderQuotes(request)}
     ${renderQuoteForm(request)}
     ${renderApprovals(request)}
+  `;
+}
+
+function renderRejectInfo(request) {
+  if (!request.rejectInfo) return "";
+  const info = request.rejectInfo;
+  const deadlineText = info.resubmitDeadline ? dateText(info.resubmitDeadline) : "-";
+  const isExpired = info.resubmitDeadline && new Date() > new Date(info.resubmitDeadline);
+  return `
+    <div class="section-title"><h3>驳回信息</h3></div>
+    <div class="reject-card">
+      <div class="reject-header">
+        <span class="badge danger">${info.role} 驳回</span>
+        <span class="muted">驳回人：${info.approver}</span>
+      </div>
+      <div class="reject-note">
+        <strong>驳回原因：</strong>
+        <span>${info.note || "无"}</span>
+      </div>
+      <div class="reject-meta">
+        <span>驳回时间：${dateText(info.rejectedAt)}</span>
+        ${
+          info.isFinanceReject
+            ? `<span class="${isExpired ? "text-danger" : "text-warning"}">重提截止：${deadlineText}${isExpired ? "（已过期）" : ""}</span>`
+            : ""
+        }
+      </div>
+    </div>
+  `;
+}
+
+function renderResubmitForm(request) {
+  if (!request.canResubmit) return "";
+  const quoteOptions = request.quotes
+    .map(
+      (quote) =>
+        `<option value="${quote.id}" ${quote.id === request.selectedQuoteId ? "selected" : ""}>
+          ${quote.supplier?.name || "未知供应商"} - ${money(quote.unitPrice)}/件
+        </option>`
+    )
+    .join("");
+  return `
+    <div class="section-title"><h3>修改重提</h3></div>
+    <form class="inline-form" data-form="resubmit">
+      <label class="full">
+        <span>选择报价（可调整）</span>
+        <select name="quoteId" required>
+          ${quoteOptions}
+        </select>
+      </label>
+      <label class="full">
+        <span>采购原因（可调整）</span>
+        <textarea name="reason" rows="2" required>${request.reason}</textarea>
+      </label>
+      <button class="full warning" type="submit">提交重提</button>
+      <p class="form-hint">重提后将从部门负责人审批节点重新开始，原申请编号和提交时间保持不变。</p>
+    </form>
   `;
 }
 
@@ -241,27 +300,67 @@ function renderQuoteForm(request) {
   `;
 }
 
+function renderApprovalCard(approval) {
+  return `
+    <div class="approval-card">
+      <strong>${approval.role}：${approval.decision === "approved" ? "通过" : "驳回"}</strong>
+      <div class="quote-meta">
+        <span>${approval.approver}</span>
+        <span>${dateText(approval.createdAt)}</span>
+        <span>${approval.note || "无备注"}</span>
+      </div>
+    </div>
+  `;
+}
+
 function renderApprovals(request) {
-  const approvals = request.approvals.length
-    ? request.approvals
-        .map(
-          (approval) => `
-          <div class="approval-card">
-            <strong>${approval.role}：${approval.decision === "approved" ? "通过" : "驳回"}</strong>
-            <div class="quote-meta">
-              <span>${approval.approver}</span>
-              <span>${dateText(approval.createdAt)}</span>
-              <span>${approval.note || "无备注"}</span>
+  const currentApprovals = request.currentApprovals || request.approvals || [];
+  const historyApprovals = request.historyApprovals || [];
+
+  const currentHtml = currentApprovals.length
+    ? currentApprovals.map(renderApprovalCard).join("")
+    : `<div class="empty">暂无当前轮审批记录</div>`;
+
+  let historyHtml = "";
+  if (historyApprovals.length) {
+    const historyByRound = {};
+    historyApprovals.forEach((approval) => {
+      const round = approval.round || 1;
+      if (!historyByRound[round]) {
+        historyByRound[round] = [];
+      }
+      historyByRound[round].push(approval);
+    });
+    const rounds = Object.keys(historyByRound).sort((a, b) => Number(a) - Number(b));
+    historyHtml = `
+      <div class="section-title"><h3>历史审批</h3></div>
+      <div class="history-approvals">
+        ${rounds
+          .map(
+            (round) => `
+          <div class="history-round">
+            <div class="history-round-title">
+              <span class="badge">第 ${round} 轮</span>
+            </div>
+            <div class="approval-list">
+              ${historyByRound[round].map(renderApprovalCard).join("")}
             </div>
           </div>
         `
-        )
-        .join("")
-    : `<div class="empty">还没有审批记录</div>`;
+          )
+          .join("")}
+      </div>
+    `;
+  }
+
   const canApprove = request.status === "pending_approval";
   return `
-    <div class="section-title"><h3>审批记录</h3></div>
-    <div class="approval-list">${approvals}</div>
+    <div class="section-title">
+      <h3>审批记录</h3>
+      ${request.approvalRound > 1 ? `<span class="muted">第 ${request.approvalRound} 轮</span>` : ""}
+    </div>
+    <div class="approval-list">${currentHtml}</div>
+    ${historyHtml}
     ${
       canApprove
         ? `
@@ -414,11 +513,21 @@ els.requestDetail.addEventListener("submit", async (event) => {
   const request = selectedRequest();
   try {
     const payload = formPayload(form);
-    const endpoint =
-      form.dataset.form === "quote" ? `/api/requests/${request.id}/quotes` : `/api/requests/${request.id}/approve`;
+    let endpoint;
+    let successMsg;
+    if (form.dataset.form === "quote") {
+      endpoint = `/api/requests/${request.id}/quotes`;
+      successMsg = "报价已保存";
+    } else if (form.dataset.form === "resubmit") {
+      endpoint = `/api/requests/${request.id}/resubmit`;
+      successMsg = "重提申请已提交";
+    } else {
+      endpoint = `/api/requests/${request.id}/approve`;
+      successMsg = "审批已提交";
+    }
     const data = await api(endpoint, { method: "POST", body: JSON.stringify(payload) });
     replaceData(data);
-    toast(form.dataset.form === "quote" ? "报价已保存" : "审批已提交");
+    toast(successMsg);
   } catch (error) {
     toast(error.message);
   }

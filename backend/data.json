@@ -62,12 +62,14 @@
       "quantity": 120,
       "budget": 18000,
       "neededDate": "2026-06-29",
-      "reason": "夏季配送量上升，现有周转箱不足。",
-      "status": "pending_approval",
+      "reason": "夏季配送量上升，现有周转箱不足。已与供应商协商降价。",
+      "status": "ordered",
       "selectedQuoteId": "quo-003",
-      "orderId": null,
+      "orderId": "po-002",
       "createdAt": "2026-06-17T08:30:00.000Z",
-      "updatedAt": "2026-06-17T11:20:00.000Z"
+      "updatedAt": "2026-06-17T06:20:27.249Z",
+      "rejectInfo": null,
+      "approvalRound": 2
     },
     {
       "id": "req-003",
@@ -146,9 +148,51 @@
       "decision": "approved",
       "note": "同意补充配送耗材。",
       "createdAt": "2026-06-17T11:20:00.000Z"
+    },
+    {
+      "id": "apr-004",
+      "requestId": "req-002",
+      "role": "财务审核",
+      "approver": "许扬",
+      "decision": "rejected",
+      "note": "预算超出，请更换更经济的供应商或调整数量。",
+      "createdAt": "2026-06-17T06:14:37.255Z"
+    },
+    {
+      "id": "apr-005",
+      "requestId": "req-002",
+      "role": "部门负责人",
+      "approver": "罗宁",
+      "decision": "approved",
+      "note": "同意重提后的申请。",
+      "round": 2,
+      "createdAt": "2026-06-17T06:20:27.240Z"
+    },
+    {
+      "id": "apr-006",
+      "requestId": "req-002",
+      "role": "财务审核",
+      "approver": "许扬",
+      "decision": "approved",
+      "note": "预算内，同意采购。",
+      "round": 2,
+      "createdAt": "2026-06-17T06:20:27.249Z"
     }
   ],
   "orders": [
+    {
+      "id": "po-002",
+      "orderNo": "PO-20260617-002",
+      "requestId": "req-002",
+      "supplierId": "sup-002",
+      "quantity": 120,
+      "unitPrice": 128,
+      "totalAmount": 15360,
+      "receivedQuantity": 0,
+      "status": "ordered",
+      "createdAt": "2026-06-17T06:20:27.249Z",
+      "updatedAt": "2026-06-17T06:20:27.249Z"
+    },
     {
       "id": "po-001",
       "orderNo": "PO-20260617-001",
@@ -176,6 +220,41 @@
   "exceptions": [],
   "events": [
     {
+      "id": "evt-008",
+      "targetType": "order",
+      "targetId": "po-002",
+      "message": "采购单 PO-20260617-002 已生成",
+      "createdAt": "2026-06-17T06:20:27.249Z"
+    },
+    {
+      "id": "evt-007",
+      "targetType": "request",
+      "targetId": "req-002",
+      "message": "财务审核 通过 PR-20260617-002",
+      "createdAt": "2026-06-17T06:20:27.249Z"
+    },
+    {
+      "id": "evt-006",
+      "targetType": "request",
+      "targetId": "req-002",
+      "message": "部门负责人 通过 PR-20260617-002",
+      "createdAt": "2026-06-17T06:20:27.240Z"
+    },
+    {
+      "id": "evt-005",
+      "targetType": "request",
+      "targetId": "req-002",
+      "message": "PR-20260617-002 重提申请，进入第 2 轮审批，选定 青禾低温仓储服务",
+      "createdAt": "2026-06-17T06:19:09.293Z"
+    },
+    {
+      "id": "evt-004",
+      "targetType": "request",
+      "targetId": "req-002",
+      "message": "财务审核 驳回 PR-20260617-002，可在24小时内重提",
+      "createdAt": "2026-06-17T06:14:37.255Z"
+    },
+    {
       "id": "evt-003",
       "targetType": "order",
       "targetId": "po-001",
@@ -200,10 +279,10 @@
   "counters": {
     "request": 3,
     "quote": 3,
-    "approval": 3,
-    "order": 1,
+    "approval": 6,
+    "order": 2,
     "receipt": 1,
     "exception": 0,
-    "event": 3
+    "event": 8
   }
 }

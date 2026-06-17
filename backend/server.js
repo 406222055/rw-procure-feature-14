@@ -19,6 +19,9 @@ const STATUS_LABELS = {
   rejected: "已驳回"
 };
 
+const RESUBMIT_WINDOW_HOURS = 24;
+const FINANCE_ROLE = "财务审核";
+
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
   ".css": "text/css; charset=utf-8",
@@ -120,6 +123,15 @@ function quoteTotal(request, quote) {
   return Number(request.quantity) * Number(quote.unitPrice);
 }
 
+function canResubmit(request) {
+  if (request.status !== "rejected") return false;
+  if (!request.rejectInfo || !request.rejectInfo.isFinanceReject) return false;
+  if (!request.rejectInfo.resubmitDeadline) return false;
+  const now = new Date();
+  const deadline = new Date(request.rejectInfo.resubmitDeadline);
+  return now < deadline;
+}
+
 function decorateRequest(store, request) {
   const quotes = store.quotes
     .filter((quote) => quote.requestId === request.id)
@@ -129,15 +141,25 @@ function decorateRequest(store, request) {
       totalAmount: quoteTotal(request, quote)
     }));
   const selectedQuote = quotes.find((quote) => quote.id === request.selectedQuoteId) || null;
-  const approvals = store.approvals.filter((approval) => approval.requestId === request.id);
+  const allApprovals = store.approvals
+    .filter((approval) => approval.requestId === request.id)
+    .map((approval) => ({ ...approval, round: approval.round || 1 }));
+  const currentRound = request.approvalRound || 1;
+  const currentApprovals = allApprovals.filter((approval) => approval.round === currentRound);
+  const historyApprovals = allApprovals.filter((approval) => approval.round < currentRound).sort((a, b) => a.round - b.round);
   const order = request.orderId ? store.orders.find((item) => item.id === request.orderId) : null;
+  const canResubmitFlag = canResubmit(request);
   return {
     ...request,
     statusLabel: STATUS_LABELS[request.status] || request.status,
     quotes,
     selectedQuote,
-    approvals,
-    order
+    approvals: currentApprovals,
+    currentApprovals,
+    historyApprovals,
+    approvalRound: currentRound,
+    order,
+    canResubmit: canResubmitFlag
   };
 }
 
@@ -191,7 +213,10 @@ function canCreateOrder(store, request) {
   if (!selected) {
     return false;
   }
-  const approvals = store.approvals.filter((approval) => approval.requestId === request.id);
+  const currentRound = request.approvalRound || 1;
+  const approvals = store.approvals.filter(
+    (approval) => approval.requestId === request.id && (approval.round || 1) === currentRound
+  );
   const total = quoteTotal(request, selected);
   const requiredRoles = total >= 5000 ? ["部门负责人", "财务审核"] : ["部门负责人"];
   return requiredRoles.every((role) => approvals.some((approval) => approval.role === role && approval.decision === "approved"));
@@ -271,6 +296,8 @@ async function handleApi(req, res, pathname) {
       status: "quote_pending",
       selectedQuoteId: null,
       orderId: null,
+      approvalRound: 1,
+      rejectInfo: null,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString()
     };
@@ -337,6 +364,10 @@ async function handleApi(req, res, pathname) {
       sendError(res, 404, "采购申请不存在");
       return;
     }
+    if (!["quote_pending", "pending_approval"].includes(request.status)) {
+      sendError(res, 409, "当前状态不能选定报价");
+      return;
+    }
     const payload = await readBody(req);
     const quote = store.quotes.find((item) => item.id === payload.quoteId && item.requestId === request.id);
     if (!quote) {
@@ -345,10 +376,59 @@ async function handleApi(req, res, pathname) {
     }
     request.selectedQuoteId = quote.id;
     request.status = "pending_approval";
+    if (!request.approvalRound) {
+      request.approvalRound = 1;
+    }
     request.updatedAt = new Date().toISOString();
-    store.approvals = store.approvals.filter((approval) => approval.requestId !== request.id);
+    store.approvals = store.approvals.filter(
+      (approval) => !(approval.requestId === request.id && (approval.round || 1) === request.approvalRound)
+    );
     const supplier = supplierById(store, quote.supplierId);
     addEvent(store, "request", request.id, `${request.requestNo} 选定 ${supplier.name} 报价，进入审批`);
+    writeStore(store);
+    sendJson(res, 200, bootstrap(store));
+    return;
+  }
+
+  const resubmitMatch = pathname.match(/^\/api\/requests\/([^/]+)\/resubmit$/);
+  if (req.method === "POST" && resubmitMatch) {
+    const request = findRequest(store, resubmitMatch[1]);
+    if (!request) {
+      sendError(res, 404, "采购申请不存在");
+      return;
+    }
+    if (!canResubmit(request)) {
+      sendError(res, 409, "当前申请不允许重提");
+      return;
+    }
+    const payload = await readBody(req);
+    if (payload.quoteId) {
+      const quote = store.quotes.find((item) => item.id === payload.quoteId && item.requestId === request.id);
+      if (!quote) {
+        sendError(res, 400, "报价不存在或不属于该申请");
+        return;
+      }
+      request.selectedQuoteId = quote.id;
+    }
+    if (!request.selectedQuoteId) {
+      sendError(res, 400, "请先选定报价");
+      return;
+    }
+    if (payload.reason !== undefined && payload.reason !== null) {
+      request.reason = String(payload.reason).trim();
+    }
+    request.approvalRound = (request.approvalRound || 1) + 1;
+    request.status = "pending_approval";
+    request.rejectInfo = null;
+    request.updatedAt = new Date().toISOString();
+    const selectedQuote = store.quotes.find((q) => q.id === request.selectedQuoteId);
+    const supplier = selectedQuote ? supplierById(store, selectedQuote.supplierId) : null;
+    addEvent(
+      store,
+      "request",
+      request.id,
+      `${request.requestNo} 重提申请，进入第 ${request.approvalRound} 轮审批${supplier ? `，选定 ${supplier.name}` : ""}`
+    );
     writeStore(store);
     sendJson(res, 200, bootstrap(store));
     return;
@@ -365,6 +445,9 @@ async function handleApi(req, res, pathname) {
       sendError(res, 409, "只有待审批申请可以处理审批");
       return;
     }
+    if (!request.approvalRound) {
+      request.approvalRound = 1;
+    }
     const payload = await readBody(req);
     const missing = requireFields(payload, ["role", "approver", "decision"]);
     if (missing) {
@@ -372,23 +455,42 @@ async function handleApi(req, res, pathname) {
       return;
     }
     const decision = payload.decision === "rejected" ? "rejected" : "approved";
-    store.approvals = store.approvals.filter((approval) => !(approval.requestId === request.id && approval.role === payload.role));
+    const role = String(payload.role).trim();
+    store.approvals = store.approvals.filter(
+      (approval) => !(approval.requestId === request.id && approval.role === role && (approval.round || 1) === request.approvalRound)
+    );
     const approval = {
       id: nextId(store, "approval", "apr"),
       requestId: request.id,
-      role: String(payload.role).trim(),
+      role,
       approver: String(payload.approver).trim(),
       decision,
       note: String(payload.note || "").trim(),
+      round: request.approvalRound,
       createdAt: new Date().toISOString()
     };
     store.approvals.push(approval);
     if (decision === "rejected") {
+      const rejectedAt = new Date();
+      const isFinanceReject = role === FINANCE_ROLE;
+      let resubmitDeadline = null;
+      if (isFinanceReject) {
+        const deadline = new Date(rejectedAt.getTime() + RESUBMIT_WINDOW_HOURS * 60 * 60 * 1000);
+        resubmitDeadline = deadline.toISOString();
+      }
       request.status = "rejected";
-      request.updatedAt = new Date().toISOString();
-      addEvent(store, "request", request.id, `${approval.role} 驳回 ${request.requestNo}`);
+      request.rejectInfo = {
+        role,
+        approver: approval.approver,
+        note: approval.note,
+        rejectedAt: rejectedAt.toISOString(),
+        resubmitDeadline,
+        isFinanceReject
+      };
+      request.updatedAt = rejectedAt.toISOString();
+      addEvent(store, "request", request.id, `${role} 驳回 ${request.requestNo}${isFinanceReject ? "，可在24小时内重提" : ""}`);
     } else {
-      addEvent(store, "request", request.id, `${approval.role} 通过 ${request.requestNo}`);
+      addEvent(store, "request", request.id, `${role} 通过 ${request.requestNo}`);
       createOrderIfReady(store, request);
     }
     writeStore(store);

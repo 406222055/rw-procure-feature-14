@@ -23,6 +23,13 @@ CREATE TABLE purchase_requests (
   status VARCHAR(30) NOT NULL,
   selected_quote_id VARCHAR(32),
   order_id VARCHAR(32),
+  approval_round INT NOT NULL DEFAULT 1,
+  reject_role VARCHAR(40),
+  reject_approver VARCHAR(40),
+  reject_note TEXT,
+  rejected_at TIMESTAMP,
+  resubmit_deadline TIMESTAMP,
+  is_finance_reject BOOLEAN DEFAULT FALSE,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -47,9 +54,10 @@ CREATE TABLE approvals (
   approver VARCHAR(40) NOT NULL,
   decision VARCHAR(20) NOT NULL CHECK (decision IN ('approved', 'rejected')),
   note TEXT,
+  round INT NOT NULL DEFAULT 1,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT fk_approval_request FOREIGN KEY (request_id) REFERENCES purchase_requests(id),
-  CONSTRAINT uq_approval_role UNIQUE (request_id, role)
+  CONSTRAINT uq_approval_role_round UNIQUE (request_id, role, round)
 );
 
 CREATE TABLE purchase_orders (
